@@ -6,7 +6,7 @@
 
 | Name             | GitHub Handle | Contribution                                                             |
 |------------------|---------------|--------------------------------------------------------------------------|
-| Aanchal Puri     | @aanchalpuri  | Developed the vector retrieval index using Gemini embeddings and ChromaDB (RAG pipeline) over the MedlinePlus glossary and health guidelines  |
+| Aanchal Puri     | @aanchalpuri  | Developed the vector retrieval index using Gemini embeddings and ChromaDB (RAG pipeline) over the MedlinePlus glossary and health guidelines. Chained the 5 agents into one end-to-end Google ADK pipeline (pipeline/): modified input and output handoffs between agents, retry and timeout handling, and the batch runner that evaluates the pipeline over the MTSamples set.  |
 | Arshiya Salehi   | @arshiya-salehi | Developing the UI and connecting the agent to work with each other, and also worked on Synthia data generation. |
 | Rudra Patel      | @rudra-045    | Added refusal detection and aggregate scoring to the shared evaluation harness; integrated and evaluated the 50 single-agent Gemini baseline outputs. |
 | Jia Panjwani     | @jiap6        | .... |
@@ -15,16 +15,79 @@
 | Lauren Cullari   | @lcullari     | Did an exploratory data analysis on MedAESQA, curated the ~50 sample dataset for the single-agent baseline using MTSamples with Shayna. |
 
 ---
+ 
+## 🏗️ **Project Overview**
+ 
+**The problem.** Clinical notes, lab reports and discharge instructions are written for clinicians. Patients routinely misunderstand them, which is the well-documented health-literacy gap. LLMs can rewrite medical text in plain language, but they can also drop details, change negations or add claims the source never made, and that blocks patient-facing use.
+ 
+**Our research question.** Does a pipeline of specialized agents produce explanations that are both more readable and more faithful than a single well-prompted LLM, and which agents actually matter for each goal?
+ 
+**Scope.** We simplify de-identified clinical notes from MTSamples, use MedlinePlus as a retrieval source for plain-language term definitions, and calibrate our Verifier against MedAESQA's human accuracy and evidence-support labels. A single-Gemini-call baseline on the same notes is our comparison point.
+ 
+## 🏗️ **Project Overview**
+ 
+**The problem.** Clinical notes, lab reports and discharge instructions are written for clinicians. Patients routinely misunderstand them, which is the well-documented health-literacy gap. LLMs can rewrite medical text in plain language, but they can also drop details, change negations or add claims the source never made, and that blocks patient-facing use.
+ 
+**Our research question.** Does a pipeline of specialized agents produce explanations that are both more readable and more faithful than a single well-prompted LLM, and which agents actually matter for each goal?
+ 
+**Scope.** We simplify de-identified clinical notes from MTSamples, use MedlinePlus as a retrieval source for plain-language term definitions, and calibrate our Verifier against MedAESQA's human accuracy and evidence-support labels. A single-Gemini-call baseline on the same notes is our comparison point.
+ 
+**Success criteria (from the project brief).**
+ 
+| Criterion | Target | Status |
+|-----------|--------|--------|
+| Readability | ≥ 80% of outputs at Flesch-Kincaid grade ≤ 8 | **Met:** 98% at grade ≤ 8, mean grade 6.18 (50-note set) |
+| Faithfulness | ≥ 85% factual fidelity against human labels | 96% final Verifier pass rate; Verifier-judged, human labels pending |
+| Hallucination rate | < 10% of outputs with a clinically meaningful unsupported claim | 0% with a Verifier-flagged high-severity issue; human check pending |
+| Multi-agent vs. single-agent | ≥ 15% absolute faithfulness improvement | Pending: baseline not yet scored with the same Verifier |
+| Verifier agreement with humans | ≥ 80% agreement, Cohen's κ ≥ 0.6 | Calibration script in `notebooks/calibrate_verifier.py`; results pending |
+ 
+---
+ 
+## 🧩 **Pipeline Architecture**
+ 
+```
+Clinical note
+   │
+   ▼
+Extractor ──► atomic clinical facts (text, type, exact source quote)
+   │
+   ▼
+Simplifier ──► plain-language draft, with MedlinePlus passages retrieved for term definitions (RAG)
+   │
+   ▼
+Readability ──► rewrite toward the target grade level, protecting every clinical fact
+   │
+   ▼
+┌─► Verifier ──► checks faithfulness, omissions, unsupported additions, reading level
+│     │ passes ──────────────────────────────────┐
+│     ▼ fails                                    │
+└── Refiner ──► fixes only what was flagged      │   (at most 2 refinements)
+                                                 ▼
+                                   Final Verifier ──► scores the text that is shown
+```
+ 
+| Agent | Role | Owners |
+|-------|------|--------|
+| Extractor | Pulls atomic facts with types and exact source quotes; atoms whose quote is not in the note are rejected | Lauren, Aliaa |
+| Simplifier | Plain-language rewrite using retrieved MedlinePlus definitions; patient facts come only from the note | Aanchal |
+| Verifier | LLM-as-judge for faithfulness, omissions, unsupported additions and reading level | Shayna, Jia |
+| Refiner | Applies only the fixes the Verifier flagged, within the two-round cap | Rudra |
+| Readability | Revises the draft toward the target grade while preserving facts, negation and uncertainty | Rudra, Arshiya |
 
-## 🎯 **Project Highlights**
-
-**Example:**
-
-- Developed a machine learning model using `[model type/technique]` to address `[challenge project task]`.
-- Achieved `[key metric or result]`, demonstrating `[value or impact]` for `[host company]`.
-- Generated actionable insights to inform business decisions at `[host company or stakeholders]`.
-- Implemented `[specific methodology]` to address industry constraints or expectations.
-
+ 
+Design decisions, following the project's technical review:
+ 
+- **Deterministic flow, bounded loop.** The agents run in a fixed order, and the only loop is Verifier↔Refiner, capped at two refinements. There is no open-ended agent recursion.
+- **Source of truth.** The original note is the only source of patient facts. MedlinePlus text may only explain terminology.
+- **Final check.** The last Refiner output would otherwise never be re-verified, so a final Verifier pass scores the text that is actually shown.
+- **Ablation switches.** `build_pipeline(use_extractor=..., use_readability=..., use_refine_loop=..., final_check=...)` and `use_rag=...` let the same code run each ablation.
+ 
+There are two implementations in this repo:
+ 
+- `pipeline/` is the Google ADK pipeline described above (`SequentialAgent` plus a bounded `LoopAgent`).
+- `agents/` is a stepwise workbench that calls Gemini directly and lets you run one agent at a time in a local Gradio UI.
+ 
 ---
 
 ## 👩🏽‍💻 **Setup and Installation**
