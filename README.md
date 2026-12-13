@@ -15,15 +15,7 @@
 | Lauren Cullari   | @lcullari     | Did an exploratory data analysis on MedAESQA, curated the ~50 sample dataset for the single-agent baseline using MTSamples with Shayna. |
 
 ---
- 
-## 🏗️ **Project Overview**
- 
-**The problem.** Clinical notes, lab reports and discharge instructions are written for clinicians. Patients routinely misunderstand them, which is the well-documented health-literacy gap. LLMs can rewrite medical text in plain language, but they can also drop details, change negations or add claims the source never made, and that blocks patient-facing use.
- 
-**Our research question.** Does a pipeline of specialized agents produce explanations that are both more readable and more faithful than a single well-prompted LLM, and which agents actually matter for each goal?
- 
-**Scope.** We simplify de-identified clinical notes from MTSamples, use MedlinePlus as a retrieval source for plain-language term definitions, and calibrate our Verifier against MedAESQA's human accuracy and evidence-support labels. A single-Gemini-call baseline on the same notes is our comparison point.
- 
+
 ## 🏗️ **Project Overview**
  
 **The problem.** Clinical notes, lab reports and discharge instructions are written for clinicians. Patients routinely misunderstand them, which is the well-documented health-literacy gap. LLMs can rewrite medical text in plain language, but they can also drop details, change negations or add claims the source never made, and that blocks patient-facing use.
@@ -155,81 +147,87 @@ uses Gemini API quota.
 
 ---
 
-## 🏗️ **Project Overview**
-
-**Describe:**
-
-- How this project is connected to the Break Through Tech AI Program
-- Your AI Studio host company and the project objective and scope
-- The real-world significance of the problem and the potential impact of your work
-
+## 📊 **Data**
+ 
+| Dataset | Use in this project |
+|---------|---------------------|
+| **MTSamples** (~5,000 de-identified transcribed medical reports) | Source notes to simplify |
+| **MedAESQA** (40 health questions with human accuracy and evidence-support judgments) | Verifier calibration and faithfulness evaluation |
+| **MedlinePlus glossary and health guidelines** | RAG knowledge base for the Simplifier |
+| **PLABA, MedQuAD, Synthea** | Planned or supporting: gold plain-language pairs, consumer-health tone, synthetic FHIR records |
+ 
+**The evaluation set.** `data/mtsamples_baseline_outputs.csv` holds 50 MTSamples notes. They were selected by dropping notes with no transcription, keeping notes of 100 to 800 words, removing duplicates, taking the 10 most common specialties, and sampling 5 notes per specialty with a fixed seed (42). The same file also contains the single-prompt baseline output for each note, generated with `gemini-3.5-flash-lite` and asked to simplify to an 8th-grade level. **This set is frozen:** every before-and-after comparison uses these notes, so do not edit it.
+ 
+**Licensing and handling.** MTSamples is de-identified; handle it with care and do not re-post raw records (the batch results omit the original note text for that reason). MedAESQA is CC BY 4.0. PLABA is research-use only and must be cited, not redistributed.
+ 
 ---
-
-## 📊 **Data Exploration**
-
-**You might consider describing the following (as applicable):**
-
-* The dataset(s) used: origin, format, size, type of data
-* Data exploration and preprocessing approaches
-* Insights from your Exploratory Data Analysis (EDA)
-* Challenges and assumptions when working with the dataset(s)
-
-**Potential visualizations to include:**
-
-* Plots, charts, heatmaps, feature visualizations, sample dataset images
-
----
-
+ 
 ## 🧠 **Model Development**
-
-**You might consider describing the following (as applicable):**
-
-* Model(s) used (e.g., CNN with transfer learning, regression models)
-* Feature selection and Hyperparameter tuning strategies
-* Training setup (e.g., % of data for training/validation, evaluation metric, baseline performance)
-
-
+ 
+- **Models.** Gemini via the Google AI Studio API. Current defaults: `gemini-3.1-flash-lite` for the Extractor; `gemini-3.5-flash-lite` for the Simplifier and Verifier (the Simplifier imports the Verifier's model constant); the Refiner follows the pipeline model, and Readability follows `FAITHFULMED_MODEL`. These are set in code and can change. The final leaderboard will compare Gemini with Gemma and one external open model.
+- **Retrieval.** `gemini-embedding-001` at 768 dimensions with ChromaDB. Queries are built from the Extractor's atoms (one query per atom, up to 6), or per sentence when there are no atoms. Claimed definitions are only kept if the term really appears in the cited passage.
+- **Structured output.** Extractor, Simplifier and Verifier return schema-validated JSON. The pipeline normalizes the Verifier's pass flags so a check with issues can never be marked as passed.
+- **Reliability.** Every model call has a 90-second timeout and retries on 429, 500 and 503 errors with exponential backoff.
+- **Evaluation.** Readability is measured independently with `textstat` (Flesch-Kincaid grade as the primary target of grade 8 or below, plus SMOG and others). Faithfulness comes from the Verifier, which is being calibrated against MedAESQA human labels with Cohen's κ.
+ 
 ---
-
+ 
 ## 📈 **Results & Key Findings**
-
-**You might consider describing the following (as applicable):**
-
-* Performance metrics (e.g., Accuracy, F1 score, RMSE)
-* How your model performed
-* Insights from evaluating model fairness
-
-**Potential visualizations to include:**
-
-* Confusion matrix, precision-recall curve, feature importance plot, prediction distribution, outputs from fairness or explainability tools
-
----
+ 
+**Full pipeline over the 50-note MTSamples set** (all agents on, target grade 8):
+ 
+| Metric | Result | Target |
+|--------|--------|--------|
+| Mean Flesch-Kincaid grade | 6.18 | n/a |
+| Outputs at grade ≤ 8 | 98% | ≥ 80% |
+| Final Verifier pass rate | 96% | n/a |
+| Mean refine rounds per note | 1.02 | at most 2 |
+| Outputs with a high-severity issue | 0% | n/a |
+| Mean latency per note | 70 s | n/a |
 
 ## 🚀 **Next Steps**
-
-**You might consider addressing the following (as applicable):**
-
-* What are some of the limitations of your model?
-* What would you do differently with more time/resources?
-* What additional datasets or techniques would you explore?
-
+ 
+1. Score the single-prompt baseline with the same Verifier and metrics, and compare it with the pipeline run above.
+2. Run the ablation table: drop the Extractor, retrieval, Readability and the Verifier↔Refiner loop one at a time.
+3. Finish Verifier calibration against MedAESQA (target κ ≥ 0.6).
+4. Build the leaderboard across Gemini, Gemma and one external open model (faithfulness, readability, latency, cost, openness).
+5. Error analysis by content type (lab values, drug names, procedures): which errors appear and which agent catches them.
+6. Finish the hosted demo with per-agent traces.
+ 
+**Known limitations**
+ 
+- Faithfulness results are Verifier-judged only; human labels and Verifier calibration (κ) are still pending.
+- Evaluated on one 50-note set so far, one run per note. Outputs vary between runs.
+- The Simplifier and Verifier currently share a model, so the judge may favor its own wording. Splitting them is planned.
+- Flesch-Kincaid is a rough measure on medical text: drug names and parenthetical definitions raise the grade.
+- Long MTSamples notes (hundreds of words, many sections) are harder than the demo note and may need longer outputs or more refinement rounds.
+- Two orchestration implementations (`pipeline/` and `agents/`) exist and need to be reconciled so every reported number comes from one code path.
+- Free-tier rate limits (about 15 requests per minute per model) limit how fast evaluations can run.
+- ADK reports `LoopAgent` and `SequentialAgent` deprecation warnings (it is moving toward `Workflow`). They are harmless for now.
+- Not clinically validated. Outputs always need human review.
+ 
 ---
-
+ 
 ## 📝 **License**
-
-Specify how your project can be used by others. Choose an appropriate license and link it here (e.g., MIT, Apache 2.0). Make sure your Challenge Advisor approves of the selected license type. 
-
-**Example:**
-This project is licensed under the MIT License.
-
+ 
+Data sources keep their own licenses: MedAESQA is CC BY 4.0, PLABA is research-use only, and MTSamples is de-identified and should not be re-posted.
+ 
 ---
 
-## 📄 **References** (Optional but encouraged)
-
-Cite relevant papers, articles, or resources that supported your project.
-
+## 📄 **References**
+ 
+- MedAESQA: evidence-supported medical QA with human judgments. <https://osf.io/ydbzq> · <https://github.com/deepaknlp/MedAESQA>
+- MTSamples transcribed medical reports. <https://www.mtsamples.com/>
+- PLABA: Attal et al., *Scientific Data*, 2023. <https://osf.io/rnpmf/>
+- MedQuAD consumer health Q&A. <https://github.com/abachaa/MedQuAD>
+- MedlinePlus, U.S. National Library of Medicine. <https://medlineplus.gov/>
+- Synthea synthetic patient generator. <https://synthetichealth.github.io/synthea/>
+- Google Agent Development Kit. <https://google.github.io/adk-docs>
+- Gemini API and `google-genai` SDK. <https://ai.google.dev/gemini-api/docs>
+ 
 ---
-
-## 🙏 **Acknowledgements** (Optional but encouraged)
-
-Thank your Challenge Advisor, host company representatives, TA, and others who supported your project.
+ 
+## 🙏 **Acknowledgements**
+ 
+Thank you to our Challenge Advisor, Sarita Anand Joshi, and our AI Studio Coach, Rohil Saraf, for guidance throughout the project, to Google for hosting the challenge, and to Break Through Tech for the AI Studio program.
+ 
