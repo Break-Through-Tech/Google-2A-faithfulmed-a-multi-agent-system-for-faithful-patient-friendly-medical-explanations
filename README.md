@@ -2,13 +2,11 @@
 
 ### 👥 **Team Members**
 
-**Example:**
-
 | Name             | GitHub Handle | Contribution                                                             |
 |------------------|---------------|--------------------------------------------------------------------------|
 | Aanchal Puri     | @aanchalpuri  | Developed the vector retrieval index using Gemini embeddings and ChromaDB (RAG pipeline) over the MedlinePlus glossary and health guidelines. Chained the 5 agents into one end-to-end Google ADK pipeline (pipeline/): modified input and output handoffs between agents, retry and timeout handling, and the batch runner that evaluates the pipeline over the MTSamples set.  |
 | Arshiya Salehi   | @arshiya-salehi | Developing the UI and connecting the agent to work with each other, and also worked on Synthia data generation. |
-| Rudra Patel      | @rudra-045    | Added refusal detection and aggregate scoring to the shared evaluation harness; integrated and evaluated the 50 single-agent Gemini baseline outputs. |
+| Rudra Patel      | @rudra-045    | Developed and tested the Refiner Agent to improve medical explanations using feedback from the Verifier Agent. Integrated the Verifier–Refiner loop into the multi-agent pipeline, troubleshooting agent communication and output handling. Contributed to clinical fact annotation and factual accuracy evaluation, comparing baseline and multi-agent outputs to identify missing, incorrect, or preserved medical information. |
 | Jia Panjwani     | @jiap6        | .... |
 | Aliaa Mahgoub    | @AliaaMahgoub | Performed MedlinePlus exploratory data analysis, contributed to vector retrieval index with Aanchal, developed and tested extractor agent|
 | Shayna Jain      | @shaynajain   | Conducted exploratory data analysis on MedAESQA and developed the MTSamples evaluation dataset and single-agent Gemini baseline. Co-developed and tested the Verifier agent, contributed to the Refiner implementation and verification-refinement loop, and developed an LLM-assisted annotation pipeline to evaluate approximately 3,000 atomic clinical facts across baseline and multi-agent outputs. Contributed to stratified sampling for human validation, comparative performance analysis, and the final presentation. |
