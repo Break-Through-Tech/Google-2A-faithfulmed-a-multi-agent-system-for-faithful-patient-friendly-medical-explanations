@@ -11,7 +11,7 @@
 | Rudra Patel      | @rudra-045    | Added refusal detection and aggregate scoring to the shared evaluation harness; integrated and evaluated the 50 single-agent Gemini baseline outputs. |
 | Jia Panjwani     | @jiap6        | .... |
 | Aliaa Mahgoub    | @AliaaMahgoub | Performed MedlinePlus exploratory data analysis, contributed to vector retrieval index with Aanchal, developed and tested extractor agent|
-| Shayna Jain      | @shaynajain   | Created medaesqa_eda.ipynb; developed mtsamples_baseline.ipynb, including dataset curation and single-agent Gemini baseline generation. |
+| Shayna Jain      | @shaynajain   | Conducted exploratory data analysis on MedAESQA and developed the MTSamples evaluation dataset and single-agent Gemini baseline. Co-developed and tested the Verifier agent, contributed to the Refiner implementation and verification-refinement loop, and developed an LLM-assisted annotation pipeline to evaluate approximately 3,000 atomic clinical facts across baseline and multi-agent outputs. Contributed to stratified sampling for human validation, comparative performance analysis, and the final presentation. |
 | Lauren Cullari   | @lcullari     | Did an exploratory data analysis on MedAESQA, curated the ~50 sample dataset for the single-agent baseline using MTSamples with Shayna. |
 
 ---
