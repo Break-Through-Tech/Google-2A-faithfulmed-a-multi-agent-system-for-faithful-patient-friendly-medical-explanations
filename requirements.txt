@@ -1,5 +1,6 @@
 # ── Gemini SDK and observability ────────────────────────────────────────
 google-genai
+google-adk>=2.12.0,<3.0.0
 pydantic>=2
 python-dotenv
 opentelemetry-api     # spans for readability scoring

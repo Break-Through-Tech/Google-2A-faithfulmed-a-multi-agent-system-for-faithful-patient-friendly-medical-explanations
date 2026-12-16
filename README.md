@@ -73,10 +73,10 @@ Design decisions, following the project's technical review:
 - **Final check.** The last Refiner output would otherwise never be re-verified, so a final Verifier pass scores the text that is actually shown.
 - **Ablation switches.** `build_pipeline(use_extractor=..., use_readability=..., use_refine_loop=..., final_check=...)` and `use_rag=...` let the same code run each ablation.
  
-There are two implementations in this repo:
- 
-- `pipeline/` is the Google ADK pipeline described above (`SequentialAgent` plus a bounded `LoopAgent`).
-- `agents/` is a stepwise workbench that calls Gemini directly and lets you run one agent at a time in a local Gradio UI.
+The active workbench runs the Google ADK pipeline in `pipeline/`
+(`SequentialAgent` plus a bounded `LoopAgent`). The `agents/` package retains
+the earlier direct-Gemini workflow and shared evaluation helpers;
+`python -m agents.ui` is a compatibility launcher for the pipeline workbench.
  
 ---
 
@@ -92,38 +92,72 @@ There are two implementations in this repo:
 
 ### Agent pipeline and local UI
 
-The agents call Gemini directly through `google-genai`; orchestration and
-handoffs are managed by the project code rather than an agent framework. The
-shared `PipelineCase` validates Extractor atoms and adapts them for the
-Simplifier, Readability, Verifier, and Refiner. See the [Simplifier README](agents/simplifier/README.md)
-and [Readability README](agents/readability/README.md) for details.
+The `agents/` package retains the earlier direct-Gemini implementation and its
+shared `PipelineCase` evaluation helpers. The local workbench described below
+runs the Google ADK workflow in `pipeline/`, while reusing the project's
+benchmark metrics and frozen MedAESQA evaluation data. See the
+[Simplifier README](agents/simplifier/README.md) and
+[Readability README](agents/readability/README.md) for the agent details.
 
 Install dependencies and run the local workbench from the repository root:
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$secureKey = Read-Host -AsSecureString "Gemini API key"
-$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
-$env:FAITHFULMED_MODEL = "gemini-3.5-flash-lite"
-.\.venv\Scripts\python.exe -m agents.ui
+.\.venv\Scripts\python.exe -m pipeline.ui
 ```
 
-Open the localhost URL printed by Gradio (normally `http://127.0.0.1:7860`).
-Use **Run next in sequence** to proceed through Extractor → Simplifier →
-Readability → Verifier, with Refiner inserted when Verifier reports issues.
-Or select and run an individual agent. Each result shows that agent's exact
-input, output, and next handoff. After Refiner, run Verifier again; refinement
-is capped at two runs. Reset starts a fresh sequence. Changing the note or
-settings requires rerunning Extractor to prevent stale inputs.
+Before starting the workbench, create a repository-root `.env` file locally
+and add `GEMINI_API_KEY=your-key` to it. Do not share or commit this file;
+`.gitignore` excludes it. The pipeline loads `.env` server-side and passes the
+key to the Gemini SDK for authentication, separately from model prompts. It
+prefers `GEMINI_API_KEY` if both it and `GOOGLE_API_KEY` are set.
 
-Dataset examples are read from this machine and are not sent until an agent is
-run. If MedlinePlus retrieval is enabled, its query is also sent to Gemini for
-embedding. Use synthetic or approved de-identified notes only, and keep the
-interface bound to localhost. Every run requires human review; a passing
-Verifier is not proof of clinical correctness. The optional MedlinePlus index is
-local and not committed; retrieved definitions may help explain terminology
-but never establish patient-specific facts.
+Open the localhost URL printed by Gradio (normally `http://127.0.0.1:7860`).
+The **Live pipeline** tab runs the Google ADK implementation in `pipeline/`:
+Extractor → Simplifier (with optional MedlinePlus retrieval) → Readability →
+Verifier/Refiner loop → final Verifier. Use the stage controls to inspect the
+same pipeline one step at a time; refinement is capped at two rounds. The
+dashboard reports readability, extracted source-quoted facts, Verifier findings,
+per-stage model timing/token usage when available, and a review trace.
+
+Load a local MTSamples example or paste a synthetic/approved de-identified note.
+The local example picker reads `data/mtsamples_baseline_outputs.csv`; it does
+not send the note until you run the pipeline. Critical facts must be exact
+quotes from the source. Keep the workbench bound to localhost and require human
+review for every output.
+
+The **Replay recorded run** tab accepts saved `pipeline_outputs*.jsonl` or
+`pipeline_results*.csv` files. Replay is local and makes no Gemini calls.
+
+The **Benchmarks** tab offers:
+- **pipeline** — paired comparison against the same-note `simplified_transcription`
+  baseline in MTSamples, including readability and heuristic fact coverage;
+- **medaesqa** — Verifier performance against the frozen human answer-accuracy
+  labels and Extractor exact nugget matching;
+- **verifier** — synthetic positive/negative controls and a confusion matrix;
+- **ablations** — full pipeline, MTSamples baseline, and leave-one-stage-out
+  comparisons for readability and phrase-based fact coverage.
+
+Start with a small **Case limit** (for example 1–3); `0` runs all available
+cases and can make many live API calls. The MedAESQA source file must match the
+pinned SHA-256 and IDs in [medaesqa_eval.py](agents/medaesqa_eval.py). Its
+yes/no labels evaluate MedAESQA answers against expert answers; they do **not**
+rate FaithfulMed-generated clinical-note explanations. MTSamples phrase
+coverage is a heuristic, not human faithfulness judgment. Neither set is a
+substitute for a project-specific clinician-reviewed evaluation.
+
+Reports include benchmark version, model, branch/commit, Python version,
+timestamps, dataset fingerprint, per-case scores, and token/duration summaries.
+The API does not return billing cost; enter both current input and output prices
+(USD per million tokens) to estimate cost. Missing token counts remain
+unestimated. Check provider pricing and data-transfer policy before running.
+
+The screenshots supplied as UI references include a UMLS lookup and a separate
+independent fact-check stage. This codebase currently performs MedlinePlus
+retrieval inside Simplifier and uses the Verifier; it does not have those
+separate agents, so the UI labels them accordingly rather than implying those
+checks ran.
 
 The Readability output is measured independently using Flesch-Kincaid grade
 (the primary <= 8 target), Flesch Reading Ease, SMOG, Coleman-Liau, Automated
@@ -132,16 +166,25 @@ ratio. These are complementary estimates, not guarantees; difficult-word ratio
 is not a medical-jargon detector. `assess_candidate` checks protected facts and
 keeps a failed rewrite from silently replacing its input.
 
-Run the synthetic pipeline or offline tests:
+The expandable **Agent trace and measurements** panel compares each stage's
+output with its input where applicable. Extractor shows atom counts, categories,
+duplicates, and quote-validation status; Simplifier shows text readability,
+length, and retrieval status; Readability and Refiner show before/after
+readability and length changes; Verifier shows issue counts by category/severity
+and the separate deterministic-check result. Stage duration is measured
+locally. These are diagnostic signals, not proof of factual accuracy: quote
+validation is not Extractor recall, readability formulas do not assess medical
+comprehension, Verifier checks are model judgments, and deterministic checks
+are heuristics. Review the source and final output manually. For agent-quality
+claims, evaluate the same frozen cases against human-labeled facts and compare
+pipeline ablations.
+
+Run the pipeline directly or run the offline tests:
 
 ```powershell
-.\.venv\Scripts\python.exe -m agents.run_pipeline
+.\.venv\Scripts\python.exe -m pipeline.pipeline
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
-
-The pipeline and handoff tests use injected fake executors and need no Gemini
-key. `python -m agents.evaluate_verifier_cases` runs live synthetic cases and
-uses Gemini API quota.
 
 ---
 
@@ -199,7 +242,7 @@ uses Gemini API quota.
 - The Simplifier and Verifier currently share a model, so the judge may favor its own wording. Splitting them is planned.
 - Flesch-Kincaid is a rough measure on medical text: drug names and parenthetical definitions raise the grade.
 - Long MTSamples notes (hundreds of words, many sections) are harder than the demo note and may need longer outputs or more refinement rounds.
-- Two orchestration implementations (`pipeline/` and `agents/`) exist and need to be reconciled so every reported number comes from one code path.
+- The repo retains both the earlier direct-Gemini workflow in `agents/` and the Google ADK pipeline in `pipeline/`; the local workbench and pipeline benchmarks use `pipeline/`.
 - Free-tier rate limits (about 15 requests per minute per model) limit how fast evaluations can run.
 - ADK reports `LoopAgent` and `SequentialAgent` deprecation warnings (it is moving toward `Workflow`). They are harmless for now.
 - Not clinically validated. Outputs always need human review.

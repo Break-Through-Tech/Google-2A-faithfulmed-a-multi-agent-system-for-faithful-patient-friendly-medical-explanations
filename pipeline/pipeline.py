@@ -16,14 +16,18 @@ State flag use_rag=False (see run_pipeline) disables retrieval.
 
 import asyncio
 import json
+import os
 import re
-import time
-from typing import Any, List, Optional
+from time import perf_counter
+from typing import Any, Callable, List, Optional, Protocol, cast
 
 import textstat
 from google.adk.agents import LlmAgent, LoopAgent, SequentialAgent
 from google.adk.agents.callback_context import CallbackContext
+from google.adk.agents.context import Context
 from google.adk.agents.readonly_context import ReadonlyContext
+from google.adk.models.llm_request import LlmRequest
+from google.adk.models.llm_response import LlmResponse
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
@@ -52,14 +56,82 @@ try:
     from .refiner import REFINER_INSTRUCTION
 except ImportError as exc:
     raise ImportError(
-        "pipeline/refiner.py could not be imported. It does "
-        "`from agents.model_runner import AgentDefinition`, so agents/model_runner.py must be "
-        "importable from the repo root."
+        "pipeline/refiner.py could not be imported. Check the original import "
+        "error and ensure the pipeline dependencies are installed."
     ) from exc
+
+
+def _prefer_gemini_api_key() -> None:
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        os.environ.pop("GOOGLE_API_KEY", None)
+
+
+_prefer_gemini_api_key()
 
 APP_NAME = "faithfulmed"
 LLM_TIMEOUT_MS = 90_000  # fail instead of hanging forever on a stuck model call
 REFINER_MODEL = MODEL    # change here to run the Refiner on a different model
+_ACTIVE_MODEL_CALLS = "_active_model_call_starts"
+
+
+class _TextstatReadability(Protocol):
+    def flesch_kincaid_grade(self, text: str) -> float: ...
+
+
+_textstat = cast(_TextstatReadability, textstat)
+
+
+def _track_model_call_start(context: Context, _: LlmRequest) -> None:
+    starts = {
+        agent_name: list(agent_starts)
+        for agent_name, agent_starts in (
+            context.state.get(_ACTIVE_MODEL_CALLS) or {}
+        ).items()
+    }
+    starts.setdefault(context.agent_name, []).append(perf_counter())
+    context.state[_ACTIVE_MODEL_CALLS] = starts
+    return None
+
+
+def _append_state_record(state: Any, key: str, record: dict[str, Any]) -> None:
+    records = list(state.get(key, []))
+    records.append(record)
+    state[key] = records
+
+
+def _track_model_call_end(context: Context, response: LlmResponse) -> None:
+    starts = {
+        agent_name: list(agent_starts)
+        for agent_name, agent_starts in (
+            context.state.get(_ACTIVE_MODEL_CALLS) or {}
+        ).items()
+    }
+    agent_starts = starts.get(context.agent_name, [])
+    started_at = agent_starts.pop() if agent_starts else None
+    if not agent_starts and context.agent_name in starts:
+        del starts[context.agent_name]
+    context.state[_ACTIVE_MODEL_CALLS] = starts
+
+    usage = response.usage_metadata
+    _append_state_record(context.state, "model_usage", {
+        "agent": context.agent_name,
+        "model": response.model_version,
+        "duration_seconds": (
+            round(perf_counter() - started_at, 3)
+            if started_at is not None
+            else None
+        ),
+        "prompt_token_count": (
+            usage.prompt_token_count if usage is not None else None
+        ),
+        "output_token_count": (
+            usage.candidates_token_count if usage is not None else None
+        ),
+        "total_token_count": (
+            usage.total_token_count if usage is not None else None
+        ),
+    })
+    return None
 
 
 # helping with 503 errors
@@ -134,7 +206,23 @@ def validate_extraction(callback_context: CallbackContext) -> Optional[types.Con
     if raw is None:
         return None  # call was cancelled or returned nothing
     result = validate_output(raw, state["original_text"])
-    state[ATOMS_KEY] = result["atoms"]
+    atoms = list(result["atoms"])
+    for index, fact in enumerate(state.get("user_protected_facts") or [], start=1):
+        if not isinstance(fact, str) or not fact.strip():
+            raise ValueError("Protected facts must be non-empty text.")
+        fact = fact.strip()
+        if fact not in state["original_text"]:
+            raise ValueError(
+                f"Protected fact must be quoted in the source note: {fact!r}."
+            )
+        if not any(atom["text"] == fact for atom in atoms):
+            atoms.append({
+                "text": fact,
+                "type": "user_protected",
+                "source_quote": fact,
+                "id": f"user-protected-{index}",
+            })
+    state[ATOMS_KEY] = atoms
     state["extraction_report"] = {
         k: result[k] for k in ("not_found_types", "rejected_atoms", "warnings")
     }
@@ -156,6 +244,8 @@ def make_extractor() -> LlmAgent:
         include_contents="none",
         before_agent_callback=set_original_text,
         after_agent_callback=validate_extraction,
+        before_model_callback=_track_model_call_start,
+        after_model_callback=_track_model_call_end,
     )
 
 
@@ -185,6 +275,8 @@ def make_simplifier() -> LlmAgent:
         include_contents="none",
         before_agent_callback=retrieve_for_simplifier,
         after_agent_callback=after_simplifier,
+        before_model_callback=_track_model_call_start,
+        after_model_callback=_track_model_call_end,
     )
 
 
@@ -198,6 +290,7 @@ def make_simplifier() -> LlmAgent:
 # Extractor atom types whose wording the Readability agent must never change.
 PROTECTED_TYPES = {
     "medication", "lab_value", "vital_sign", "negative_finding", "follow_up", "treatment",
+    "user_protected",
 }
 
 
@@ -207,7 +300,7 @@ def prepare_readability(callback_context: CallbackContext) -> Optional[types.Con
     text = state.get("simplified_text", "")
     grade = _grade(state.get("target_grade_level"))
     if "fk_grade_before" not in state:
-        state["fk_grade_before"] = textstat.flesch_kincaid_grade(text) if text.strip() else 0.0
+        state["fk_grade_before"] = _textstat.flesch_kincaid_grade(text) if text.strip() else 0.0
 
     raw_atoms = state.get(ATOMS_KEY) or []
     state["draft"] = text
@@ -236,15 +329,25 @@ def apply_readability(callback_context: CallbackContext) -> Optional[types.Conte
 def make_readability() -> LlmAgent:
     """Fresh copy of the team's agent (an ADK agent can only have one parent)."""
     update = {
+        "model": os.getenv("FAITHFULMED_MODEL", MODEL),
         "before_agent_callback": prepare_readability,
         "after_agent_callback": apply_readability,
         "include_contents": "none",
         "generate_content_config": types.GenerateContentConfig(http_options=_http_options()),
+        "before_model_callback": _track_model_call_start,
+        "after_model_callback": _track_model_call_end,
     }
     clone = getattr(team_readability_agent, "clone", None)
     if callable(clone):  # newer ADK versions
-        return clone(update=update)
-    return team_readability_agent.model_copy(update={**update, "parent_agent": None})
+        cloned_agent = clone(update=update)
+        if isinstance(cloned_agent, LlmAgent):
+            return cloned_agent
+    copied_agent = team_readability_agent.model_copy(
+        update={**update, "parent_agent": None}
+    )
+    if not isinstance(copied_agent, LlmAgent):
+        raise TypeError("Could not create an ADK Readability agent.")
+    return copied_agent
 
 
 # ----------------------------------------------------------------------------- Verifier
@@ -262,7 +365,7 @@ def make_verifier(name: str, output_key: str, escalate_on_pass: bool) -> LlmAgen
 
         result = check_verifier_output(raw)
         state = callback_context.state
-        fk = textstat.flesch_kincaid_grade(state.get("simplified_text", ""))
+        fk = _textstat.flesch_kincaid_grade(state.get("simplified_text", ""))
         target = _grade(state.get("target_grade_level"))
         if fk > target:
             result.reading_level.passed = False
@@ -274,7 +377,14 @@ def make_verifier(name: str, output_key: str, escalate_on_pass: bool) -> LlmAgen
                 "Shorten sentences and use simpler words to reach the target grade. Keep every fact.")
             result.overall_pass = False
         state[output_key] = result.model_dump()
-        fk = textstat.flesch_kincaid_grade(state.get("simplified_text", ""))
+        history = state.get("verifier_history", [])
+        _append_state_record(state, "verifier_history", {
+            "agent": name,
+            "pass": sum(item["agent"] == name for item in history) + 1,
+            "overall_pass": result.overall_pass,
+            "feedback": result.model_dump(mode="json"),
+        })
+        fk = _textstat.flesch_kincaid_grade(state.get("simplified_text", ""))
         if "fk_grade_before" not in state:
             state["fk_grade_before"] = fk  # grade of the first draft
         if not escalate_on_pass:
@@ -295,6 +405,8 @@ def make_verifier(name: str, output_key: str, escalate_on_pass: bool) -> LlmAgen
         output_key=output_key,
         include_contents="none",
         after_agent_callback=after,
+        before_model_callback=_track_model_call_start,
+        after_model_callback=_track_model_call_end,
     )
 
 
@@ -315,6 +427,7 @@ def refiner_instruction(ctx: ReadonlyContext) -> str:
 def skip_if_passed(callback_context: CallbackContext) -> Optional[types.Content]:
     """before_agent_callback: nothing flagged -> skip the model call."""
     state = callback_context.state
+    state["_refiner_input_text"] = state.get("simplified_text", "")
     feedback = _load(state.get("verifier_feedback"))
     if not feedback or feedback.get("overall_pass"):
         state["refiner_skipped"] = True
@@ -336,6 +449,12 @@ def apply_refinement(callback_context: CallbackContext) -> Optional[types.Conten
     state["simplified_text"] = text
     state["final_text"] = text
     state["refine_rounds"] = state.get("refine_rounds", 0) + 1
+    _append_state_record(state, "refiner_history", {
+        "pass": state["refine_rounds"],
+        "before_text": state.get("_refiner_input_text", ""),
+        "after_text": text,
+    })
+    state["_refiner_input_text"] = ""
     _rebuild_verifier_input(state)
     return None
 
@@ -352,6 +471,8 @@ def make_refiner() -> LlmAgent:
         include_contents="none",
         before_agent_callback=skip_if_passed,
         after_agent_callback=apply_refinement,
+        before_model_callback=_track_model_call_start,
+        after_model_callback=_track_model_call_end,
     )
 
 
@@ -389,27 +510,50 @@ def build_pipeline(
 
 
 async def run_pipeline(
-    note: str, grade: int = 8, use_rag: bool = True, **build_kwargs: Any
+    note: str,
+    grade: int = 8,
+    use_rag: bool = True,
+    protected_facts: list[str] | None = None,
+    verbose: bool = True,
+    progress_callback: Callable[[str], None] | None = None,
+    **build_kwargs: Any,
 ) -> dict:
     agent = build_pipeline(**build_kwargs)
     service = InMemorySessionService()
     session = await service.create_session(
         app_name=APP_NAME,
         user_id="eval",
-        state={"original_text": note, "target_grade_level": grade, "use_rag": use_rag},
+        state={
+            "original_text": note,
+            "target_grade_level": grade,
+            "use_rag": use_rag,
+            "user_protected_facts": list(protected_facts or []),
+            "model_usage": [],
+            _ACTIVE_MODEL_CALLS: {},
+            "verifier_history": [],
+            "refiner_history": [],
+        },
     )
     runner = Runner(agent=agent, app_name=APP_NAME, session_service=service)
     message = types.Content(role="user", parts=[types.Part(text=note)])
 
-    t0 = time.time()
+    t0 = perf_counter()
     async for event in runner.run_async(
         user_id="eval", session_id=session.id, new_message=message
     ):
-        print(f"[{time.time() - t0:5.1f}s] {event.author}", flush=True)
+        if verbose:
+            print(f"[{perf_counter() - t0:5.1f}s] {event.author}", flush=True)
+        if progress_callback is not None:
+            progress_callback(event.author)
 
-    state = (
+    session = (
         await service.get_session(app_name=APP_NAME, user_id="eval", session_id=session.id)
-    ).state
+    )
+    if session is None:
+        raise RuntimeError("Pipeline session disappeared before completion.")
+    state = session.state
+    if _ACTIVE_MODEL_CALLS in state:
+        del state[_ACTIVE_MODEL_CALLS]
     return {
         "final_text": state.get("simplified_text", ""),
         "atoms": state.get(ATOMS_KEY, []),
@@ -419,8 +563,80 @@ async def run_pipeline(
         "final_verdict": state.get("final_verifier_feedback"),
         "fk_grade_before": state.get("fk_grade_before"),
         "fk_grade_after": state.get("fk_grade_after"),
+        "duration_seconds": round(perf_counter() - t0, 3),
+        "model_usage": state.get("model_usage", []),
+        "verifier_history": state.get("verifier_history", []),
+        "refiner_history": state.get("refiner_history", []),
         "state": state,  # full trace for the demo / error analysis
     }
+
+
+async def run_pipeline_stage(
+    stage: str,
+    note: str,
+    state: dict[str, Any] | None = None,
+    grade: int = 8,
+    use_rag: bool = True,
+) -> dict[str, Any]:
+    """Run one pipeline component while preserving serializable session state."""
+    stage_agents: dict[str, Callable[[], LlmAgent]] = {
+        "Extractor": make_extractor,
+        "Simplifier": make_simplifier,
+        "Readability": make_readability,
+        "Verifier": lambda: make_verifier(
+            "loop_verifier", "verifier_feedback", escalate_on_pass=False
+        ),
+        "Refiner": make_refiner,
+        "Final Verifier": lambda: make_verifier(
+            "final_verifier", "final_verifier_feedback", escalate_on_pass=False
+        ),
+    }
+    if stage not in stage_agents:
+        raise ValueError(f"Unknown pipeline stage: {stage!r}.")
+
+    initial_state = dict(state or {})
+    initial_state.update({
+        "original_text": note,
+        "target_grade_level": grade,
+        "use_rag": use_rag,
+    })
+    initial_state.setdefault("model_usage", [])
+    initial_state.setdefault(_ACTIVE_MODEL_CALLS, {})
+    initial_state.setdefault("verifier_history", [])
+    initial_state.setdefault("refiner_history", [])
+
+    service = InMemorySessionService()
+    session = await service.create_session(
+        app_name=APP_NAME,
+        user_id="workbench",
+        state=initial_state,
+    )
+    runner = Runner(
+        agent=stage_agents[stage](),
+        app_name=APP_NAME,
+        session_service=service,
+    )
+    message = types.Content(role="user", parts=[types.Part(text=note)])
+    async for _ in runner.run_async(
+        user_id="workbench",
+        session_id=session.id,
+        new_message=message,
+    ):
+        pass
+
+    updated_session = (
+        await service.get_session(
+            app_name=APP_NAME,
+            user_id="workbench",
+            session_id=session.id,
+        )
+    )
+    if updated_session is None:
+        raise RuntimeError("Pipeline stage session disappeared before completion.")
+    updated = updated_session.state
+    if _ACTIVE_MODEL_CALLS in updated:
+        del updated[_ACTIVE_MODEL_CALLS]
+    return updated
 
 
 if __name__ == "__main__":
