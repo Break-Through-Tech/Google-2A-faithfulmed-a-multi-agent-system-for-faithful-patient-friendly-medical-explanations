@@ -73,10 +73,10 @@ Design decisions, following the project's technical review:
 - **Final check.** The last Refiner output would otherwise never be re-verified, so a final Verifier pass scores the text that is actually shown.
 - **Ablation switches.** `build_pipeline(use_extractor=..., use_readability=..., use_refine_loop=..., final_check=...)` and `use_rag=...` let the same code run each ablation.
  
-There are two implementations in this repo:
- 
-- `pipeline/` is the Google ADK pipeline described above (`SequentialAgent` plus a bounded `LoopAgent`).
-- `agents/` is a stepwise workbench that calls Gemini directly and lets you run one agent at a time in a local Gradio UI.
+The active workbench runs the Google ADK pipeline in `pipeline/`
+(`SequentialAgent` plus a bounded `LoopAgent`). The `agents/` package retains
+the earlier direct-Gemini workflow and shared evaluation helpers;
+`python -m agents.ui` is a compatibility launcher for the pipeline workbench.
  
 ---
 
@@ -242,7 +242,7 @@ Run the pipeline directly or run the offline tests:
 - The Simplifier and Verifier currently share a model, so the judge may favor its own wording. Splitting them is planned.
 - Flesch-Kincaid is a rough measure on medical text: drug names and parenthetical definitions raise the grade.
 - Long MTSamples notes (hundreds of words, many sections) are harder than the demo note and may need longer outputs or more refinement rounds.
-- Two orchestration implementations (`pipeline/` and `agents/`) exist and need to be reconciled so every reported number comes from one code path.
+- The repo retains both the earlier direct-Gemini workflow in `agents/` and the Google ADK pipeline in `pipeline/`; the local workbench and pipeline benchmarks use `pipeline/`.
 - Free-tier rate limits (about 15 requests per minute per model) limit how fast evaluations can run.
 - ADK reports `LoopAgent` and `SequentialAgent` deprecation warnings (it is moving toward `Workflow`). They are harmless for now.
 - Not clinically validated. Outputs always need human review.
